@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -46,44 +48,84 @@ class ImageDocument(FileDocument):
 
 
 class DocumentDecorator(Document):
-    """Base decorator: forwards everything to the wrapped document. TODO: implement."""
+    """Base decorator that forwards the document interface to its wrapped document."""
 
     def __init__(self, document: Document):
-        raise NotImplementedError
+        self.document = document
+
+    @property
+    def key(self) -> str:
+        return self.document.key
+
+    def parse(self) -> str:
+        return self.document.parse()
 
 
 class TimedDocument(DocumentDecorator):
     """Measures how long parse() takes; keeps it in ``last_duration`` (seconds, None before the first call).
 
-    TODO: implement.
     """
+
+    def __init__(self, document: Document):
+        super().__init__(document)
+        self.last_duration: float | None = None
+
+    def parse(self) -> str:
+        started = time.perf_counter()
+        try:
+            return self.document.parse()
+        finally:
+            self.last_duration = time.perf_counter() - started
 
 
 class SqliteCache:
     """A key -> text cache in SQLite (":memory:" by default, or a file that survives restarts).
 
-    TODO: implement get(key) -> str | None, put(key, text), close().
+    Values are committed on each write so file backed caches survive process restarts.
     """
 
     def __init__(self, path: str | Path = ":memory:"):
-        raise NotImplementedError
+        self._connection = sqlite3.connect(str(path))
+        self._connection.execute(
+            "CREATE TABLE IF NOT EXISTS document_cache (cache_key TEXT PRIMARY KEY, text TEXT NOT NULL)"
+        )
+        self._connection.commit()
 
     def get(self, key: str) -> str | None:
-        raise NotImplementedError
+        row = self._connection.execute(
+            "SELECT text FROM document_cache WHERE cache_key = ?", (key,)
+        ).fetchone()
+        return None if row is None else str(row[0])
 
     def put(self, key: str, text: str) -> None:
-        raise NotImplementedError
+        self._connection.execute(
+            "INSERT INTO document_cache (cache_key, text) VALUES (?, ?) "
+            "ON CONFLICT(cache_key) DO UPDATE SET text = excluded.text",
+            (key, text),
+        )
+        self._connection.commit()
 
     def close(self) -> None:
-        raise NotImplementedError
+        self._connection.close()
 
 
 class CachedDocument(DocumentDecorator):
     """Looks in the cache first (by ``key``); parses and stores only on a miss.
 
     After parse(), ``hit`` is True if the text came from the cache, False if it was parsed.
-    TODO: implement.
     """
 
     def __init__(self, document: Document, cache: SqliteCache):
-        raise NotImplementedError
+        super().__init__(document)
+        self.cache = cache
+        self.hit = False
+
+    def parse(self) -> str:
+        cached = self.cache.get(self.key)
+        if cached is not None:
+            self.hit = True
+            return cached
+        self.hit = False
+        text = self.document.parse()
+        self.cache.put(self.key, text)
+        return text
